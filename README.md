@@ -18,3 +18,10 @@ Rebuild by hand: **Actions → Build guide → Run workflow**.
 
 Test locally with saved copies:
 `python build.py --file guide.xml --live live.json`
+
+## What's on (for "put the Napoli game on")
+
+The build also publishes `whatson.json.gz`: every channel in the UK groups with its group, its
+number within that group (TiviMate's channel number when that group is open) and its listings for
+the next two days. A Claude skill on the PC uses it to find which channel a programme is on and tune
+the TV to it. Listings only; nothing about the provider account is in it.

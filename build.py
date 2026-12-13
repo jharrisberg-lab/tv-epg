@@ -22,7 +22,10 @@ Provider guide URL comes from the EPG_URL environment variable (a GitHub secret)
 is written to the output: channel IDs, names and listings only.
 """
 import gzip
+import html
 import json
+import time
+from datetime import datetime, timezone
 import os
 import re
 import sys
@@ -88,16 +91,59 @@ def arg(flag):
 
 
 def load():
-    """Provider guide XML and live channel list (JSON from the Xtream API)."""
+    """Provider guide XML, live channel list and group names (JSON from the Xtream API)."""
     if arg("--file"):
         xml, live = open(arg("--file"), "rb").read(), open(arg("--live"), "rb").read()
+        cats = open(arg("--cats"), "rb").read() if arg("--cats") else b"[]"
     else:
         epg_url = os.environ["EPG_URL"]  # http://host/xmltv.php?username=..&password=..
+        api = epg_url.replace("xmltv.php", "player_api.php")
         xml = get(epg_url)
-        live = get(epg_url.replace("xmltv.php", "player_api.php") + "&action=get_live_streams")
-    xml, live = xml.decode("utf-8", "replace"), live.decode("utf-8", "replace")
+        live = get(api + "&action=get_live_streams")
+        cats = get(api + "&action=get_live_categories")
+    xml, live, cats = (x.decode("utf-8", "replace") for x in (xml, live, cats))
     xml = xml[max(xml.find("<?xml"), 0):]  # tolerate saved raw HTTP responses
-    return xml, json.loads(live[max(live.find("["), 0):])
+    js = lambda t: json.loads(t[max(t.find("["), 0):])
+    return xml, js(live), {c["category_id"]: c["category_name"] for c in js(cats)}
+
+
+WHATSON_GROUPS = re.compile(r"^UK\b")  # groups listed in whatson.json.gz (for "put X on")
+
+
+def when(t):
+    """'20261213193000 +0000' -> unix time."""
+    d = datetime.strptime(t[:14], "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
+    off = re.match(r"\s*([+-])(\d\d)(\d\d)", t[14:])
+    secs = (int(off.group(2)) * 3600 + int(off.group(3)) * 60) * (1 if off.group(1) == "+" else -1) if off else 0
+    return int(d.timestamp()) - secs
+
+
+def whatson(live, cats, progs, listing_of):
+    """Every channel in the UK groups, with its group, its number in that group (TiviMate
+    numbers channels by position within the group) and what's on for the next two days.
+    Lets "put the Napoli game on" find the channel; listings only, nothing private."""
+    now, groups, out = time.time(), defaultdict(list), []
+    for s in live:
+        groups[s.get("category_id")].append(s)
+    for cat, streams in groups.items():
+        gname = cats.get(cat, str(cat))
+        if not WHATSON_GROUPS.search(gname):
+            continue
+        for n, s in enumerate(streams, 1):
+            src, items = listing_of(s), []
+            for b in progs.get(src, []) if src else []:
+                st, sp = re.search(r'start="([^"]+)"', b), re.search(r'stop="([^"]+)"', b)
+                if not (st and sp):
+                    continue
+                a, z = when(st.group(1)), when(sp.group(1))
+                if z < now - 3600 or a > now + 2 * 86400:
+                    continue
+                ti = re.search(r"<title[^>]*>(.*?)</title>", b, re.S)
+                de = re.search(r"<desc[^>]*>(.*?)</desc>", b, re.S)
+                items.append([a, z, html.unescape(ti.group(1)) if ti else "",
+                              html.unescape(de.group(1))[:300] if de else ""])
+            out.append({"g": gname, "n": n, "name": (s.get("name") or "").strip(), "p": items})
+    return {"built": int(now), "channels": out}
 
 
 def esc(s):
@@ -105,7 +151,7 @@ def esc(s):
 
 
 def main():
-    text, live = load()
+    text, live, cats = load()
 
     labels = defaultdict(Counter)  # id -> normalised name -> times used
     raw_names = {}                 # id -> one original display name (for the output)
@@ -146,10 +192,12 @@ def main():
         return {COUNTRY[p]} if p in COUNTRY else learned.get(p, set())
 
     out, fixed, named, still_empty = [], [], [], 0
+    feed = {}  # guide ID or "fix.<stream_id>" -> ID whose listings it now shows
 
     def copy(cid, label, src):
         out.append('<channel id="%s"><display-name>%s</display-name></channel>' % (esc(cid), esc(label)))
         out.extend(re.sub(r'\bchannel="[^"]*"', 'channel="%s"' % esc(cid), b, count=1) for b in progs[src])
+        feed[cid] = src
 
     # 1. guide IDs that exist but have no listings
     for cid in sorted(labels):
@@ -177,6 +225,15 @@ def main():
             named.append("%s <- %s" % (name, src))
 
     os.makedirs(os.path.join(HERE, "site"), exist_ok=True)
+
+    def listing_of(s):
+        cid = s.get("epg_channel_id") or ""
+        if cid and progs.get(cid):
+            return cid
+        return feed.get(cid) or feed.get("fix.%s" % s.get("stream_id"))
+
+    with gzip.open(os.path.join(HERE, "site", "whatson.json.gz"), "wt", encoding="utf-8") as f:
+        json.dump(whatson(live, cats, progs, listing_of), f, ensure_ascii=False, separators=(",", ":"))
     doc = '<?xml version="1.0" encoding="utf-8"?>\n<tv generator-info-name="tv-guide-fixer">\n%s\n</tv>\n' % "\n".join(out)
     with gzip.open(os.path.join(HERE, "site", "epg.xml.gz"), "wb") as f:
         f.write(doc.encode("utf-8"))
