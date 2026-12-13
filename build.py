@@ -80,10 +80,18 @@ def country_of_id(cid):
     return m.group(1) if m else ""
 
 
-def get(url):
+def get(url, tries=4):
+    """Download, retrying: the provider often throws a 502 for a minute."""
     req = urllib.request.Request(url, headers={"User-Agent": "TiviMate/5.3.3"})
-    data = urllib.request.urlopen(req, timeout=600).read()
-    return gzip.decompress(data) if data[:2] == b"\x1f\x8b" else data
+    for attempt in range(tries):
+        try:
+            data = urllib.request.urlopen(req, timeout=600).read()
+            return gzip.decompress(data) if data[:2] == b"\x1f\x8b" else data
+        except Exception as e:  # message never includes the URL, so no password in logs
+            if attempt == tries - 1:
+                sys.exit("download failed after %d tries: %s" % (tries, type(e).__name__))
+            print("download failed (%s), retrying in a minute" % type(e).__name__)
+            time.sleep(60)
 
 
 def arg(flag):
