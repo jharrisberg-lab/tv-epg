@@ -112,7 +112,7 @@ def load():
     xml, live, cats = (x.decode("utf-8", "replace") for x in (xml, live, cats))
     xml = xml[max(xml.find("<?xml"), 0):]  # tolerate saved raw HTTP responses
     js = lambda t: json.loads(t[max(t.find("["), 0):])
-    return xml, js(live), {c["category_id"]: c["category_name"] for c in js(cats)}
+    return xml, js(live), {c["category_id"]: c["category_name"] for c in js(cats)}  # in TiviMate's order
 
 
 WHATSON_GROUPS = re.compile(r"^UK\b")  # groups listed in whatson.json.gz (for "put X on")
@@ -151,7 +151,8 @@ def whatson(live, cats, progs, listing_of):
                 items.append([a, z, html.unescape(ti.group(1)) if ti else "",
                               html.unescape(de.group(1))[:300] if de else ""])
             out.append({"g": gname, "n": n, "name": (s.get("name") or "").strip(), "p": items})
-    return {"built": int(now), "channels": out}
+    order = list(cats.values()) or [cats.get(c, str(c)) for c in groups]
+    return {"built": int(now), "groups": order, "channels": out}
 
 
 def esc(s):
