@@ -61,7 +61,9 @@ ALIASES = {"SKYSPORTSMAINEVENTS": "SKYSPORTSMAINEVENT", "SKYSPORTSPL": "SKYSPORT
 EXTRA_URL = "https://epgshare01.online/epgshare01/epg_ripper_UK1.xml.gz"
 EXTRA = {"SKYSPORTS1": "Sky.Sports.Ultra.HD.1.uk",   # "UK: SKY SPORTS 1 UHD 3840P"
          "SKYSPORTS2": "Sky.Sports.Ultra.HD.2.uk",
-         "TNTSPORTSULTIMATE": "TNT.Sports.Ultimate.HD.uk"}
+         "TNTSPORTSULTIMATE": "TNT.Sports.Ultimate.HD.uk",
+         "RACING": "Racing.TV.HD.uk",                # "UK: RACING RAW" (was Racing UK)
+         "LFCTV": "LFCTV.HD.uk"}
 
 
 def extra_listings():
@@ -218,9 +220,19 @@ def main():
             sources[n].append(cid)
     for ids in sources.values():
         ids.sort(key=lambda c: -len(progs[c]))
-    for n, xid in EXTRA.items():  # free-guide channels, only where the provider has nothing
-        if progs.get("x." + xid) and not sources.get(n):
-            sources[n] = ["x." + xid]
+    # playlist names are evidence too: a channel whose own ID has listings, where that ID is
+    # used by only one channel name, can feed other channels with the same name
+    id_names = defaultdict(set)
+    for s in live:
+        if s.get("epg_channel_id"):
+            id_names[s["epg_channel_id"]].add(norm(s.get("name") or ""))
+    for cid, names in id_names.items():
+        n = next(iter(names))
+        if len(names) == 1 and n and progs.get(cid) and cid not in sources[n]:
+            sources[n].append(cid)
+    for n, xid in EXTRA.items():  # free guide last, so the provider's own UK listings win
+        if progs.get("x." + xid):
+            sources[n].append("x." + xid)
 
     def source_for(name_key, countries):
         """Fullest source from the allowed countries; if the name exists in more than one
@@ -270,10 +282,6 @@ def main():
     # 3. playlist channels whose guide ID has no listings and step 1 couldn't fix (the ID's
     #    guide labels are missing or mixed). If only one channel name in the playlist uses
     #    that ID, it's safe to fill the ID from that name.
-    id_names = defaultdict(set)
-    for s in live:
-        if s.get("epg_channel_id"):
-            id_names[s["epg_channel_id"]].add(norm(s.get("name") or ""))
     by_id = []
     for s in live:
         cid, name = s.get("epg_channel_id") or "", (s.get("name") or "").strip()
