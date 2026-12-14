@@ -33,9 +33,9 @@ import urllib.request
 from collections import Counter, defaultdict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SUP = str.maketrans("ᴬᴮᴰᴱᴳᴴᴵᴶᴷᴸᴹᴺᴼᴾᴿᵀᵁⱽᵂʰᵉᵛᶜᵖʸ³⁸⁴⁰", "ABDEGHIJKLMNOPRTUVWhevcpy3840")
+SUP = str.maketrans("ᴬᴮᴰᴱᴳᴴᴵᴶᴷᴸᴹᴺᴼᴾᴿᵀᵁⱽᵂʰᵉᵛᶜᵖʸ³⁸⁴⁰ᵏ", "ABDEGHIJKLMNOPRTUVWhevcpy3840K")
 TAGS = r"\b(RAW|VIP|DOLBY|AUDIO|HEVC|UHD|FHD|HD|SD|4K|8K|3840P|2160P|1080P|720P|50FPS|60FPS|BACKUP|ALT|MULTI)\b"
-PREFIX = re.compile(r"^\s*([A-Z]{2,4})\s*[:|]\s*")
+PREFIX = re.compile(r"^\s*([A-Z]{2,4})\s*[:|;]\s*")
 CATCH_ALL = 4  # an ID labelled with more distinct names than this is junk
 COUNTRY = {"UK": "uk", "GB": "uk", "IE": "ie", "IRL": "ie", "US": "us", "CA": "ca", "AU": "au",
            "NZ": "nz", "DE": "de", "FR": "fr", "ES": "es", "IT": "it", "NL": "nl", "BE": "be",
@@ -47,7 +47,9 @@ COUNTRY = {"UK": "uk", "GB": "uk", "IE": "ie", "IRL": "ie", "US": "us", "CA": "c
 def norm(name):
     """'UK: TNT SPORTS 1 ᴿᴬᵂ', 'VIP: TNT SPORT 1 ᴴᴰ ◉' -> 'TNTSPORTS1'."""
     n = PREFIX.sub("", name.translate(SUP).upper(), count=1)
+    n = PREFIX.sub("", n, count=1)  # 'UK: UK: SKY ONE'
     n = re.sub(TAGS, "", n.replace("◉", ""))
+    n = re.sub(r"\s*&\s*$", "", n)  # '... 4K & 3840P' leaves a stray '&'
     n = re.sub(r"[^A-Z0-9+]", "", n.replace("&", "AND"))
     n = re.sub(r"SPORT(?!S)", "SPORTS", n)
     return ALIASES.get(n, n)
@@ -56,7 +58,12 @@ def norm(name):
 # Names the provider spells differently for the same channel
 ALIASES = {"SKYSPORTSMAINEVENTS": "SKYSPORTSMAINEVENT", "SKYSPORTSPL": "SKYSPORTSPREMIERLEAGUE",
            "RACING": "RACINGTV", "RACINGUK": "RACINGTV",
-           "SKYSPORTSDARTS": "SKYSPORTSF1"}  # F1 is renamed Darts during the World Championship
+           "SKYSPORTSDARTS": "SKYSPORTSF1",
+           "SKYNEWSLIVE": "SKYNEWS",
+           "PREMIERSPORTS1IRELAND": "PREMIERSPORTS1", "PREMIERSPORTS2IRELAND": "PREMIERSPORTS2",
+           # regional versions: same programmes apart from local news
+           "BBCONECAMBRIDGE": "BBCONEEAST", "BBCONECHANNELISLAND": "BBCONECI",
+           "ITVLONDON": "ITV1", "ITVMERIDIAN": "ITV1", "ITVYORKSHIRE": "ITV1"}  # F1 is renamed Darts during the World Championship
 
 # Channels the provider never lists, filled from a free UK guide (epgshare01, same data
 # Virgin/Sky publish). Playlist name (normalised) -> that guide's channel ID.
