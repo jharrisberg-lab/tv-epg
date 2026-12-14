@@ -49,7 +49,37 @@ def norm(name):
     n = PREFIX.sub("", name.translate(SUP).upper(), count=1)
     n = re.sub(TAGS, "", n.replace("◉", ""))
     n = re.sub(r"[^A-Z0-9+]", "", n.replace("&", "AND"))
-    return re.sub(r"SPORT(?!S)", "SPORTS", n)
+    n = re.sub(r"SPORT(?!S)", "SPORTS", n)
+    return ALIASES.get(n, n)
+
+
+# Names the provider spells differently for the same channel
+ALIASES = {"SKYSPORTSMAINEVENTS": "SKYSPORTSMAINEVENT", "SKYSPORTSPL": "SKYSPORTSPREMIERLEAGUE"}
+
+# Channels the provider never lists, filled from a free UK guide (epgshare01, same data
+# Virgin/Sky publish). Playlist name (normalised) -> that guide's channel ID.
+EXTRA_URL = "https://epgshare01.online/epgshare01/epg_ripper_UK1.xml.gz"
+EXTRA = {"SKYSPORTS1": "Sky.Sports.Ultra.HD.1.uk",   # "UK: SKY SPORTS 1 UHD 3840P"
+         "SKYSPORTS2": "Sky.Sports.Ultra.HD.2.uk",
+         "TNTSPORTSULTIMATE": "TNT.Sports.Ultimate.HD.uk"}
+
+
+def extra_listings():
+    """Programme blocks for the EXTRA channels; {} if the free guide is down (never fatal)."""
+    if arg("--file"):
+        return {}
+    try:
+        req = urllib.request.Request(EXTRA_URL, headers={"User-Agent": "tv-guide-fixer"})
+        data = urllib.request.urlopen(req, timeout=300).read()
+        text = (gzip.decompress(data) if data[:2] == b"\x1f\x8b" else data).decode("utf-8", "replace")
+    except Exception as e:
+        print("free UK guide unavailable (%s), skipping it" % type(e).__name__)
+        return {}
+    want, out = set(EXTRA.values()), defaultdict(list)
+    for m in re.finditer(r'<programme\b[^>]*\bchannel="([^"]*)"[^>]*>.*?</programme>', text, re.S):
+        if m.group(1) in want:
+            out["x." + m.group(1)].append(m.group(0))
+    return out
 
 
 def prefix_of(name):
@@ -173,6 +203,7 @@ def main():
         progs[m.group(1)].append(m.group(0))
     if not progs:
         sys.exit("provider guide has no listings - login wrong or provider down?")
+    progs.update(extra_listings())  # keyed "x.<id>", so they can't clash with provider IDs
 
     def main_name(cid):
         top = labels[cid].most_common(2)
@@ -187,6 +218,9 @@ def main():
             sources[n].append(cid)
     for ids in sources.values():
         ids.sort(key=lambda c: -len(progs[c]))
+    for n, xid in EXTRA.items():  # free-guide channels, only where the provider has nothing
+        if progs.get("x." + xid) and not sources.get(n):
+            sources[n] = ["x." + xid]
 
     def source_for(name_key, countries):
         """Fullest source from the allowed countries; if the name exists in more than one
@@ -233,6 +267,23 @@ def main():
             copy("fix.%s" % s.get("stream_id"), name, src)
             named.append("%s <- %s" % (name, src))
 
+    # 3. playlist channels whose guide ID has no listings and step 1 couldn't fix (the ID's
+    #    guide labels are missing or mixed). If only one channel name in the playlist uses
+    #    that ID, it's safe to fill the ID from that name.
+    id_names = defaultdict(set)
+    for s in live:
+        if s.get("epg_channel_id"):
+            id_names[s["epg_channel_id"]].add(norm(s.get("name") or ""))
+    by_id = []
+    for s in live:
+        cid, name = s.get("epg_channel_id") or "", (s.get("name") or "").strip()
+        if not cid or progs.get(cid) or cid in feed or len(id_names[cid]) != 1 or name.startswith("#"):
+            continue
+        src = source_for(norm(name), countries_of_name(name) or {country_of_id(cid)} - {""})
+        if src:
+            copy(cid, name, src)
+            by_id.append("%s (%s) <- %s" % (cid, name, src))
+
     os.makedirs(os.path.join(HERE, "site"), exist_ok=True)
 
     def listing_of(s):
@@ -246,12 +297,22 @@ def main():
     doc = '<?xml version="1.0" encoding="utf-8"?>\n<tv generator-info-name="tv-guide-fixer">\n%s\n</tv>\n' % "\n".join(out)
     with gzip.open(os.path.join(HERE, "site", "epg.xml.gz"), "wb") as f:
         f.write(doc.encode("utf-8"))
+    empty = []  # what's still blank in the UK sport groups, to see what to fix next
+    for s in live:
+        g = cats.get(s.get("category_id"), "")
+        name = (s.get("name") or "").strip()
+        if g.startswith("UK| SPORT") and not name.startswith("#") and not listing_of(s):
+            empty.append("%s | %s | id=%s" % (g, name, s.get("epg_channel_id") or "-"))
     report = ("fixed %d empty channel IDs (%d have no listings under any name)\n"
-              "named %d channels that had no guide ID\n\n%s\n\n%s\n") % (
-        len(fixed), still_empty, len(named), "\n".join(fixed), "\n".join(named))
+              "named %d channels that had no guide ID\n"
+              "filled %d empty IDs from the playlist name\n"
+              "%d channels in UK| SPORT groups still have no listings\n\n%s\n\n%s\n\n%s\n\n"
+              "STILL EMPTY\n%s\n") % (
+        len(fixed), still_empty, len(named), len(by_id), len(empty),
+        "\n".join(fixed), "\n".join(named), "\n".join(by_id), "\n".join(empty))
     with open(os.path.join(HERE, "site", "report.txt"), "w", encoding="utf-8") as f:
         f.write(report)
-    print("\n".join(report.splitlines()[:2]))
+    print("\n".join(report.splitlines()[:4]))
 
 
 if __name__ == "__main__":
