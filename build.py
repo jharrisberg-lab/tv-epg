@@ -61,6 +61,8 @@ ALIASES = {"SKYSPORTSMAINEVENTS": "SKYSPORTSMAINEVENT", "SKYSPORTSPL": "SKYSPORT
 # Channels the provider never lists, filled from a free UK guide (epgshare01, same data
 # Virgin/Sky publish). Playlist name (normalised) -> that guide's channel ID.
 EXTRA_URL = "https://epgshare01.online/epgshare01/epg_ripper_UK1.xml.gz"
+# Irish feed: same Sky Cinema / UKTV / kids channels as the UK, used only after the UK one
+EXTRA_IE_URL = "https://epgshare01.online/epgshare01/epg_ripper_IE1.xml.gz"
 EXTRA = {"SKYSPORTS1": "Sky.Sports.Ultra.HD.1.uk",   # "UK: SKY SPORTS 1 UHD 3840P"
          "SKYSPORTS2": "Sky.Sports.Ultra.HD.2.uk",
          "TNTSPORTSULTIMATE": "TNT.Sports.Ultimate.HD.uk",
@@ -79,33 +81,48 @@ def loose(n):
     return n
 
 
+def loose_keys(n):
+    """Keys to try in the free guides, best first. Sky Cinema channels appear there as
+    'Sky Premiere', 'Sky Thriller', 'Sky SciFi'..."""
+    k = loose(n)
+    keys = [k]
+    m = re.match(r"SKYCINEMA(.+)", k)
+    if m:
+        rest = {"PREMIER": "PREMIERE", "SCIFIHORROR": "SCIFI", "SELECTFEELGOOD": "SELECT"}.get(m.group(1), m.group(1))
+        keys += ["SKYCINEMA" + rest, "SKY" + rest]
+    return keys
+
+
 def extra_listings():
-    """The free UK guide: programme blocks keyed "x.<id>", and loose name -> that key (the
-    fullest channel wins a shared name). ({}, {}) if it's down - never fatal."""
-    try:
-        if arg("--extra"):
-            data = open(arg("--extra"), "rb").read()
-        elif arg("--file"):
-            return {}, {}
-        else:
-            req = urllib.request.Request(EXTRA_URL, headers={"User-Agent": "tv-guide-fixer"})
-            data = urllib.request.urlopen(req, timeout=300).read()
-        text = (gzip.decompress(data) if data[:2] == b"\x1f\x8b" else data).decode("utf-8", "replace")
-    except Exception as e:
-        print("free UK guide unavailable (%s), skipping it" % type(e).__name__)
-        return {}, {}
-    out = defaultdict(list)
-    for m in re.finditer(r'<programme\b[^>]*\bchannel="([^"]*)"[^>]*>.*?</programme>', text, re.S):
-        out["x." + m.group(1)].append(m.group(0))
-    names = {}
-    for m in re.finditer(r'<channel id="([^"]*)"[^>]*>(.*?)</channel>', text, re.S):
-        key = "x." + m.group(1)
-        if not out.get(key) or country_of_id(m.group(1)) != "uk":
+    """The free guides (UK, then Irish): programme blocks keyed "x.<id>", and loose name ->
+    that key (UK beats Irish; the fullest channel wins a shared name). Never fatal."""
+    out, names = defaultdict(list), {}
+    for url, country, local in ((EXTRA_URL, "uk", arg("--extra")), (EXTRA_IE_URL, "ie", arg("--extra-ie"))):
+        try:
+            if local:
+                data = open(local, "rb").read()
+            elif arg("--file"):
+                continue
+            else:
+                req = urllib.request.Request(url, headers={"User-Agent": "tv-guide-fixer"})
+                data = urllib.request.urlopen(req, timeout=300).read()
+            text = (gzip.decompress(data) if data[:2] == b"\x1f\x8b" else data).decode("utf-8", "replace")
+        except Exception as e:
+            print("free %s guide unavailable (%s), skipping it" % (country, type(e).__name__))
             continue
-        for dn in re.findall(r"<display-name[^>]*>([^<]*)", m.group(2)):
-            k = loose(norm(html.unescape(dn)))
-            if k and (k not in names or len(out[key]) > len(out[names[k]])):
-                names[k] = key
+        for m in re.finditer(r'<programme\b[^>]*\bchannel="([^"]*)"[^>]*>.*?</programme>', text, re.S):
+            out["x." + m.group(1)].append(m.group(0))
+        mine = {}
+        for m in re.finditer(r'<channel id="([^"]*)"[^>]*>(.*?)</channel>', text, re.S):
+            key = "x." + m.group(1)
+            if not out.get(key) or country_of_id(m.group(1)) != country:
+                continue
+            for dn in re.findall(r"<display-name[^>]*>([^<]*)", m.group(2)):
+                k = loose(norm(html.unescape(dn)))
+                if k and (k not in mine or len(out[key]) > len(out[mine[k]])):
+                    mine[k] = key
+        for k, v in mine.items():
+            names.setdefault(k, v)
     return out, names
 
 
@@ -270,7 +287,7 @@ def main():
         if len({country_of_id(c) for c in cands}) == 1:
             return cands[0]
         if not cands and "uk" in countries:  # last resort: the free UK guide, by loose name
-            return xnames.get(loose(name_key))
+            return next((xnames[k] for k in loose_keys(name_key) if k in xnames), None)
         return None
 
     learned = prefix_countries(live)
