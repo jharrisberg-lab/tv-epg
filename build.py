@@ -54,7 +54,8 @@ def norm(name):
 
 
 # Names the provider spells differently for the same channel
-ALIASES = {"SKYSPORTSMAINEVENTS": "SKYSPORTSMAINEVENT", "SKYSPORTSPL": "SKYSPORTSPREMIERLEAGUE"}
+ALIASES = {"SKYSPORTSMAINEVENTS": "SKYSPORTSMAINEVENT", "SKYSPORTSPL": "SKYSPORTSPREMIERLEAGUE",
+           "RACING": "RACINGTV", "RACINGUK": "RACINGTV"}
 
 # Channels the provider never lists, filled from a free UK guide (epgshare01, same data
 # Virgin/Sky publish). Playlist name (normalised) -> that guide's channel ID.
@@ -62,7 +63,7 @@ EXTRA_URL = "https://epgshare01.online/epgshare01/epg_ripper_UK1.xml.gz"
 EXTRA = {"SKYSPORTS1": "Sky.Sports.Ultra.HD.1.uk",   # "UK: SKY SPORTS 1 UHD 3840P"
          "SKYSPORTS2": "Sky.Sports.Ultra.HD.2.uk",
          "TNTSPORTSULTIMATE": "TNT.Sports.Ultimate.HD.uk",
-         "RACING": "Racing.TV.HD.uk",                # "UK: RACING RAW" (was Racing UK)
+         "RACINGTV": "Racing.TV.HD.uk",              # "UK: RACING RAW" (was Racing UK)
          "LFCTV": "LFCTV.HD.uk"}
 
 
@@ -311,13 +312,16 @@ def main():
         name = (s.get("name") or "").strip()
         if g.startswith("UK| SPORT") and not name.startswith("#") and not listing_of(s):
             empty.append("%s | %s | id=%s" % (g, name, s.get("epg_channel_id") or "-"))
+    ids = ["%s | id=%s | %s" % (s.get("name"), s.get("epg_channel_id") or "-",
+                                "/".join(sorted(id_names.get(s.get("epg_channel_id") or "", []))))
+           for s in live if "DARTS" in (s.get("name") or "").upper()]
     report = ("fixed %d empty channel IDs (%d have no listings under any name)\n"
               "named %d channels that had no guide ID\n"
               "filled %d empty IDs from the playlist name\n"
               "%d channels in UK| SPORT groups still have no listings\n\n%s\n\n%s\n\n%s\n\n"
-              "STILL EMPTY\n%s\n") % (
+              "STILL EMPTY\n%s\n\nDARTS\n%s\n") % (
         len(fixed), still_empty, len(named), len(by_id), len(empty),
-        "\n".join(fixed), "\n".join(named), "\n".join(by_id), "\n".join(empty))
+        "\n".join(fixed), "\n".join(named), "\n".join(by_id), "\n".join(empty), "\n".join(ids))
     with open(os.path.join(HERE, "site", "report.txt"), "w", encoding="utf-8") as f:
         f.write(report)
     print("\n".join(report.splitlines()[:4]))
