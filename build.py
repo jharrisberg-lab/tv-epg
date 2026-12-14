@@ -68,22 +68,45 @@ EXTRA = {"SKYSPORTS1": "Sky.Sports.Ultra.HD.1.uk",   # "UK: SKY SPORTS 1 UHD 384
          "LFCTV": "LFCTV.HD.uk"}
 
 
+def loose(n):
+    """Second-chance key for the free guide's short Virgin-style names:
+    'U and Dave HD' -> DAVE, 'NickelodeonHD' -> NICK, 'Disc.History' -> DISCOVERYHISTORY."""
+    n = re.sub(r"HD$", "", re.sub(r"^(UAND|THE)", "", n))
+    for a, b in (("NICKELODEON", "NICK"), ("NICKJR", "NICKJUNIOR"), ("SKYHISTORY", "HISTORY"),
+                 ("COMEDYCENT(?!RAL)", "COMEDYCENTRAL"), ("DISC(?!OVERY)", "DISCOVERY"),
+                 ("DISNEYJR", "DISNEYJUNIOR"), ("SONYCHANNEL", "SONY")):
+        n = re.sub("^" + a, b, n)
+    return n
+
+
 def extra_listings():
-    """Programme blocks for the EXTRA channels; {} if the free guide is down (never fatal)."""
-    if arg("--file"):
-        return {}
+    """The free UK guide: programme blocks keyed "x.<id>", and loose name -> that key (the
+    fullest channel wins a shared name). ({}, {}) if it's down - never fatal."""
     try:
-        req = urllib.request.Request(EXTRA_URL, headers={"User-Agent": "tv-guide-fixer"})
-        data = urllib.request.urlopen(req, timeout=300).read()
+        if arg("--extra"):
+            data = open(arg("--extra"), "rb").read()
+        elif arg("--file"):
+            return {}, {}
+        else:
+            req = urllib.request.Request(EXTRA_URL, headers={"User-Agent": "tv-guide-fixer"})
+            data = urllib.request.urlopen(req, timeout=300).read()
         text = (gzip.decompress(data) if data[:2] == b"\x1f\x8b" else data).decode("utf-8", "replace")
     except Exception as e:
         print("free UK guide unavailable (%s), skipping it" % type(e).__name__)
-        return {}
-    want, out = set(EXTRA.values()), defaultdict(list)
+        return {}, {}
+    out = defaultdict(list)
     for m in re.finditer(r'<programme\b[^>]*\bchannel="([^"]*)"[^>]*>.*?</programme>', text, re.S):
-        if m.group(1) in want:
-            out["x." + m.group(1)].append(m.group(0))
-    return out
+        out["x." + m.group(1)].append(m.group(0))
+    names = {}
+    for m in re.finditer(r'<channel id="([^"]*)"[^>]*>(.*?)</channel>', text, re.S):
+        key = "x." + m.group(1)
+        if not out.get(key) or country_of_id(m.group(1)) != "uk":
+            continue
+        for dn in re.findall(r"<display-name[^>]*>([^<]*)", m.group(2)):
+            k = loose(norm(html.unescape(dn)))
+            if k and (k not in names or len(out[key]) > len(out[names[k]])):
+                names[k] = key
+    return out, names
 
 
 def prefix_of(name):
@@ -149,7 +172,10 @@ def load():
     return xml, js(live), {c["category_id"]: c["category_name"] for c in js(cats)}  # in TiviMate's order
 
 
-WHATSON_GROUPS = re.compile(r"^UK\b")  # groups listed in whatson.json.gz (for "put X on")
+WHATSON_GROUPS = re.compile(r"^UK\b")
+# UK groups of one-off events, replays and on-demand loops: no guide exists for these
+NO_GUIDE = re.compile(r"PPV|EVENT|24/7|REPLAY|SERIES|ORIGINAL|SKY STORE|SKY MIX|REALITY SHOW|MC VIDEO"
+                      r"|PRIME ᴿᴬᵂ|CINE PRO|IPLAYER")  # groups listed in whatson.json.gz (for "put X on")
 
 
 def when(t):
@@ -207,7 +233,8 @@ def main():
         progs[m.group(1)].append(m.group(0))
     if not progs:
         sys.exit("provider guide has no listings - login wrong or provider down?")
-    progs.update(extra_listings())  # keyed "x.<id>", so they can't clash with provider IDs
+    xprogs, xnames = extra_listings()
+    progs.update(xprogs)  # keyed "x.<id>", so they can't clash with provider IDs
 
     def main_name(cid):
         top = labels[cid].most_common(2)
@@ -240,7 +267,11 @@ def main():
         """Fullest source from the allowed countries; if the name exists in more than one
         of them (e.g. a mixed 'VIP:' prefix), give up - a blank guide beats a wrong one."""
         cands = [c for c in sources.get(name_key, []) if country_of_id(c) in countries]
-        return cands[0] if len({country_of_id(c) for c in cands}) == 1 else None
+        if len({country_of_id(c) for c in cands}) == 1:
+            return cands[0]
+        if not cands and "uk" in countries:  # last resort: the free UK guide, by loose name
+            return xnames.get(loose(name_key))
+        return None
 
     learned = prefix_countries(live)
 
@@ -311,12 +342,17 @@ def main():
     for s in live:
         g = cats.get(s.get("category_id"), "")
         name = (s.get("name") or "").strip()
-        if g.startswith("UK| SPORT") and not name.startswith("#") and not listing_of(s):
-            empty.append("%s | %s | id=%s" % (g, name, s.get("epg_channel_id") or "-"))
+        if (g.startswith("UK|") and not NO_GUIDE.search(g) and not name.startswith("#")
+                and not listing_of(s)):
+            cid, n = s.get("epg_channel_id") or "", norm(name)
+            near = sorted(k for k in sources if sources[k] and len(n) > 2 and (n in k or k in n))[:6]
+            empty.append("%s | %s | id=%s %s | near: %s" % (
+                g, name, cid or "-", "/".join(sorted(id_names.get(cid, []))) if cid else "",
+                ", ".join("%s=%s" % (k, sources[k][0]) for k in near) or "-"))
     report = ("fixed %d empty channel IDs (%d have no listings under any name)\n"
               "named %d channels that had no guide ID\n"
               "filled %d empty IDs from the playlist name\n"
-              "%d channels in UK| SPORT groups still have no listings\n\n%s\n\n%s\n\n%s\n\n"
+              "%d ordinary UK channels still have no listings\n\n%s\n\n%s\n\n%s\n\n"
               "STILL EMPTY\n%s\n") % (
         len(fixed), still_empty, len(named), len(by_id), len(empty),
         "\n".join(fixed), "\n".join(named), "\n".join(by_id), "\n".join(empty))
